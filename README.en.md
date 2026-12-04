@@ -1,4 +1,4 @@
-<p align="center"><img src="Docs/Assets/logo.png" width="112" alt="Mac Display Volume"></p>
+<p align="center"><img src="Docs/Assets/display-follow-logo.png" width="112" alt="Mac Display Volume"></p>
 
 # Mac Display Volume · DisplayFollow
 
