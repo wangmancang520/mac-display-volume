@@ -40,16 +40,44 @@ int main() {
             CFSTR("GS27UK（可调音量）") : CFSTR("Second Display（可调音量）"));
         expectProperty(kAudioDevicePropertyDeviceUID, CFSTR("tech.soit.MacDisplayVolume.Device"));
     }
-    auto gain = MakeAddress(kAudioLevelControlPropertyScalarValue);
-    for (Float32 scalar : {0.25f, 0.12f, 0.f}) {
+    auto readLevel = [](AudioObjectID channel, AudioObjectPropertySelector selector, Float32 value = 0.f) {
+        auto address = MakeAddress(selector);
+        UInt32 size = sizeof(value);
+        assert(GetPropertyData(gDriverRef, channel, 0, &address, 0, nullptr, size, &size, &value) == noErr);
+        return value;
+    };
+    auto setLevel = [](AudioObjectID channel, AudioObjectPropertySelector selector, Float32 value) {
+        auto address = MakeAddress(selector);
+        assert(SetPropertyData(gDriverRef, channel, 0, &address, 0, nullptr, sizeof(value), &value) == noErr);
+    };
+    const float silence = -std::numeric_limits<float>::infinity();
+    auto near = [](float a, float b) { return a == b || std::abs(a - b) < 1e-5f; };
+    auto rangeAddress = MakeAddress(kAudioLevelControlPropertyDecibelRange);
+    AudioValueRange range {};
+    UInt32 size = sizeof(range);
+    assert(GetPropertyData(gDriverRef, kObjectIDVolumeLeft, 0, &rangeAddress, 0, nullptr,
+                           size, &size, &range) == noErr);
+    assert(range.mMinimum == silence && range.mMaximum == 0.0);
+
+    struct Level { float gain, db; };
+    for (const Level level : {Level{1.f, 0.f}, {0.5f, -6.0206f}, {0.25f, -12.0412f},
+                              {0.12f, -18.416375f}, {0.0001f, -80.f}, {0.f, silence}}) {
         for (auto channel : {kObjectIDVolumeLeft, kObjectIDVolumeRight}) {
-            assert(SetPropertyData(gDriverRef, channel, 0, &gain, 0, nullptr, sizeof(scalar), &scalar) == noErr);
+            setLevel(channel, kAudioLevelControlPropertyScalarValue, level.gain);
+            assert(near(readLevel(channel, kAudioLevelControlPropertyDecibelValue), level.db));
+            assert(near(readLevel(channel, kAudioLevelControlPropertyConvertScalarToDecibels, level.gain), level.db));
+            assert(near(readLevel(channel, kAudioLevelControlPropertyConvertDecibelsToScalar, level.db), level.gain));
+            setLevel(channel, kAudioLevelControlPropertyDecibelValue, level.db);
+            assert(near(readLevel(channel, kAudioLevelControlPropertyScalarValue), level.gain));
         }
         std::array<Float32, 1024> samples;
         samples.fill(0.5f);
         StoreFrames(samples.data(), 512);
         assert(FetchFrames(samples.data(), 512) == 512);
-        for (auto sample : samples) assert(sample == 0.5f * scalar);
+        for (auto sample : samples) assert(near(sample, 0.5f * level.gain));
     }
-    puts("PASS: six target selection cases, three name/UID checks and actual stereo PCM attenuation at 25%, 12%, 0%");
+    setLevel(kObjectIDVolumeLeft, kAudioLevelControlPropertyDecibelValue, 6.f);
+    assert(readLevel(kObjectIDVolumeLeft, kAudioLevelControlPropertyScalarValue) == 1.f);
+    assert(readLevel(kObjectIDVolumeRight, kAudioLevelControlPropertyScalarValue) == 0.f);
+    puts("PASS: display routing, stable UID, HAL gain/dB round trips, stereo PCM and unity ceiling");
 }

@@ -49,7 +49,7 @@ constexpr int64_t kDefaultOutputRestoreDelayNanos = 250000000;
 constexpr UInt32 kDefaultOutputRestoreAttempts = 8;
 constexpr UInt64 kTargetStallRecoveryNanos = 1000000000;
 constexpr Float64 kDefaultSampleRate = 48000.0;
-constexpr Float32 kMinDB = -60.0f;
+constexpr Float32 kMinDB = -std::numeric_limits<Float32>::infinity();
 constexpr Float32 kMaxDB = 0.0f;
 
 AudioServerPlugInHostRef gHost = nullptr;
@@ -266,12 +266,11 @@ Float32 ScalarToDB(Float32 scalar) {
     if (scalar <= 0.0f) {
         return kMinDB;
     }
-    return ((scalar * scalar) * (kMaxDB - kMinDB)) + kMinDB;
+    return 20.0f * std::log10(scalar);
 }
 
 Float32 DBToScalar(Float32 db) {
-    db = std::clamp(db, kMinDB, kMaxDB);
-    return std::sqrt((db - kMinDB) / (kMaxDB - kMinDB));
+    return std::pow(10.0f, std::min(db, kMaxDB) / 20.0f);
 }
 
 void Notify(AudioObjectID objectID,
@@ -2090,11 +2089,13 @@ OSStatus GetPropertyData(AudioServerPlugInDriverRef driver,
     case kAudioLevelControlPropertyConvertScalarToDecibels:
         if (inDataSize < sizeof(Float32)) { return kAudioHardwareBadPropertySizeError; }
         {
-            Float32 value = *static_cast<Float32 *>(outData);
+            Float32 value;
             if (address->mSelector == kAudioLevelControlPropertyDecibelValue) {
                 value = objectID == kObjectIDVolumeLeft
                     ? gVolumeLeft.load(std::memory_order_acquire)
                     : gVolumeRight.load(std::memory_order_acquire);
+            } else {
+                value = *static_cast<Float32 *>(outData);
             }
             *static_cast<Float32 *>(outData) = ScalarToDB(value);
         }
@@ -2351,6 +2352,7 @@ OSStatus SetPropertyData(AudioServerPlugInDriverRef driver,
             return kAudioHardwareUnknownPropertyError;
         }
 
+        if (std::isnan(scalar)) return kAudioHardwareIllegalOperationError;
         if (objectID == kObjectIDVolumeLeft) {
             gVolumeLeft.store(scalar, std::memory_order_release);
         } else {
