@@ -38,7 +38,7 @@ If several displays qualify, the driver prefers the remembered target while it i
 | Check | Result |
 | --- | --- |
 | Native slider on a GS27UK over DisplayPort | Verified on macOS 27.2.1. Dragging the slider changed audible volume. Core Audio reported 18.75% on both channels during playback. |
-| Software attenuation | Automated tests checked stereo PCM output at 25%, 12%, and zero gain. |
+| Software attenuation | Step 1 is −37 dB. Steps increase by 2 dB through step 7, 2.5 dB through step 11, and 3 dB through step 16 (unity). The slider interpolates in dB between steps, with a linear amplitude fade from silence to step 1. Tests check stereo PCM at every step and midpoint. |
 | Switching and renaming | Automated tests covered six target-selection cases and a simulated round trip between two display names with the same proxy UID. A physical swap between two monitors is pending. |
 
 ## Restore the original driver
