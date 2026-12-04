@@ -12,7 +12,7 @@
 
 原型安装脚本用于升级**已经安装的 Mac Display Volume 驱动**。需要 Apple 芯片 Mac、macOS 15 或更新版本，以及包含 Swift 和 Clang 的 Apple 命令行开发工具。自动匹配的对象是当前以 48 kHz 运行、没有可写音量控件的双声道 HDMI 或 DisplayPort 输出。通过 USB-C 连接时，只要 Core Audio 将音频传输类型识别为 DisplayPort，也能参与匹配。
 
-首次安装可以先从[发布页](https://github.com/wangmancang520/mac-display-volume/releases)安装基础驱动，再按下方步骤构建当前源码。
+**直接安装**：从[发布页](https://github.com/wangmancang520/mac-display-volume/releases/latest)下载 v0.2.0 或更新版本的 pkg，双击即可安装应用和驱动。仅从源码测试时需要下方的构建步骤。
 
 在本机检出的项目根目录运行以下命令。安装时需要管理员权限，会备份现有驱动并短暂重启 Core Audio。
 

@@ -14,6 +14,7 @@ mkdir -p "$MACOS_DIR"
 cp "$ROOT_DIR/Driver/Info.plist" "$CONTENTS_DIR/Info.plist"
 
 clang++ \
+  -mmacosx-version-min=15.0 \
   -std=c++20 \
   -Wall \
   -Wextra \

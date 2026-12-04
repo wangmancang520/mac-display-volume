@@ -12,7 +12,7 @@ This fork of [Mac Display Volume](https://github.com/boyan01/mac-display-volume)
 
 The prototype installer upgrades an **existing Mac Display Volume driver**. You need an Apple silicon Mac, macOS 15 or later, and Apple command-line build tools with Swift and Clang. Automatic matching covers stereo outputs currently running at 48 kHz that Core Audio identifies as HDMI or DisplayPort and that lack writable volume controls. A USB-C connection qualifies when the audio transport is reported as DisplayPort.
 
-For a first installation, install the base driver from the [releases page](https://github.com/wangmancang520/mac-display-volume/releases) before building the current source.
+**Direct installation:** Download the v0.2.0 or newer pkg from the [releases page](https://github.com/wangmancang520/mac-display-volume/releases/latest) and open it to install both the app and the driver. The build steps below are for source testing.
 
 Run these commands from the root of your local checkout. Installation asks for administrator access, saves the existing driver, and briefly restarts Core Audio.
 
