@@ -5,6 +5,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <os/log.h>
 #include <dispatch/dispatch.h>
+// Modified for DisplayFollow: automatic routing, device naming and per-target gain.
+#include "DisplayChoice.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -93,6 +95,8 @@ AudioDeviceID gTargetDevice = kAudioObjectUnknown;
 AudioDeviceIOProcID gTargetIOProcID = nullptr;
 AudioDeviceID gObservedTargetDevice = kAudioObjectUnknown;
 CFStringRef gTargetUID = nullptr;
+CFStringRef gDisplayName = nullptr;
+CFStringRef gGainUID = nullptr; // Accessed on gTargetQueue.
 
 struct StateSnapshot {
     UInt32 queuedFrames;
@@ -879,6 +883,17 @@ void ScheduleRestoreDefaultOutputs(UInt32 attempt = 0) {
         }
 
         AudioDeviceID virtualDevice = DeviceIDForUID(CFSTR("tech.soit.MacDisplayVolume.Device"));
+        // An explicit switch to a headset must win over a remembered default.
+        auto canRestore = [&](AudioObjectPropertySelector selector) {
+            auto current = SystemDevice(selector);
+            auto address = MakeAddress(kAudioDevicePropertyTransportType);
+            UInt32 transport = 0, size = sizeof(transport);
+            AudioObjectGetPropertyData(current, &address, 0, nullptr, &size, &transport);
+            return current == gObservedTargetDevice || current == virtualDevice ||
+                current == kAudioObjectUnknown || transport == kAudioDeviceTransportTypeBuiltIn;
+        };
+        if (!canRestore(kAudioHardwarePropertyDefaultOutputDevice)) gRestoreDefaultOutput.store(false);
+        if (!canRestore(kAudioHardwarePropertyDefaultSystemOutputDevice)) gRestoreDefaultSystemOutput.store(false);
         bool changed = false;
         if (virtualDevice != kAudioObjectUnknown &&
             gRestoreDefaultOutput.load(std::memory_order_acquire) &&
@@ -973,6 +988,107 @@ void SetTargetPropertyListeners(AudioDeviceID deviceID, bool enabled) {
     }
 }
 
+CFStringRef CopyAudioString(AudioDeviceID device, AudioObjectPropertySelector selector) {
+    auto address = MakeAddress(selector);
+    CFStringRef value = nullptr;
+    UInt32 size = sizeof(value);
+    if (AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, &value) != noErr) {
+        return nullptr;
+    }
+    return value;
+}
+
+UInt32 Transport(AudioDeviceID device) {
+    auto address = MakeAddress(kAudioDevicePropertyTransportType);
+    UInt32 value = 0, size = sizeof(value);
+    AudioObjectGetPropertyData(device, &address, 0, nullptr, &size, &value);
+    return value;
+}
+
+bool IsFixedDisplay(AudioDeviceID id) {
+    auto transport = Transport(id);
+    if (transport != kAudioDeviceTransportTypeDisplayPort && transport != kAudioDeviceTransportTypeHDMI) {
+        return false;
+    }
+    if (!DeviceIsAlive(id) || DeviceOutputChannelCount(id) != 2 ||
+        !IsSupportedTargetSampleRate(DeviceNominalSampleRate(id))) {
+        return false;
+    }
+    for (UInt32 element : {0u, 1u, 2u}) {
+        auto address = MakeAddress(kAudioDevicePropertyVolumeScalar, kAudioDevicePropertyScopeOutput, element);
+        Boolean writable = false;
+        if (AudioObjectIsPropertySettable(id, &address, &writable) == noErr && writable) return false;
+    }
+    return true;
+}
+
+AudioDeviceID FindDisplay(AudioDeviceID remembered) {
+    auto address = MakeAddress(kAudioHardwarePropertyDevices);
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0, nullptr, &size) ||
+        size < sizeof(AudioDeviceID)) return kAudioObjectUnknown;
+    std::vector<AudioDeviceID> devices(size / sizeof(AudioDeviceID));
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, nullptr, &size, devices.data())) {
+        return kAudioObjectUnknown;
+    }
+    devices.resize(size / sizeof(AudioDeviceID));
+    std::erase_if(devices, [](AudioDeviceID device) { return !IsFixedDisplay(device); });
+    return chooseDisplay(devices, remembered, SystemDevice(kAudioHardwarePropertyDefaultOutputDevice));
+}
+
+void SwitchGainProfile(CFStringRef uid) {
+    if (StringValuesEqual(gGainUID, uid)) return;
+    if (gGainUID) {
+        Float32 levels[] = {gVolumeLeft.load(), gVolumeRight.load(), gMute.load() ? 1.f : 0.f};
+        auto key = CFStringCreateWithFormat(nullptr, nullptr, CFSTR("DisplayFollow.Gain.%@"), gGainUID);
+        auto bytes = CFDataCreate(nullptr, reinterpret_cast<const UInt8*>(levels), sizeof(levels));
+        gHost->WriteToStorage(gHost, key, bytes);
+        CFRelease(bytes);
+        CFRelease(key);
+        CFRelease(gGainUID);
+        gGainUID = nullptr;
+    }
+    if (!uid) return;
+    gGainUID = CFStringCreateCopy(nullptr, uid);
+    auto key = CFStringCreateWithFormat(nullptr, nullptr, CFSTR("DisplayFollow.Gain.%@"), uid);
+    CFPropertyListRef stored = nullptr;
+    Float32 levels[] = {0.25f, 0.25f, 0.f};
+    if (gHost->CopyFromStorage(gHost, key, &stored) == noErr && stored) {
+        if (CFGetTypeID(stored) == CFDataGetTypeID() &&
+            CFDataGetLength(static_cast<CFDataRef>(stored)) == sizeof(levels)) {
+            memcpy(levels, CFDataGetBytePtr(static_cast<CFDataRef>(stored)), sizeof(levels));
+        }
+        CFRelease(stored);
+    }
+    CFRelease(key);
+    gVolumeLeft.store(std::clamp(levels[0], 0.f, 1.f));
+    gVolumeRight.store(std::clamp(levels[1], 0.f, 1.f));
+    gMute.store(levels[2] != 0.f);
+    for (auto control : {kObjectIDVolumeLeft, kObjectIDVolumeRight}) {
+        Notify(control, kAudioLevelControlPropertyScalarValue);
+        Notify(control, kAudioLevelControlPropertyDecibelValue);
+    }
+    Notify(kObjectIDMute, kAudioBooleanControlPropertyValue);
+}
+
+void UpdateDisplayName(AudioDeviceID target) {
+    auto name = CopyAudioString(target, kAudioObjectPropertyName);
+    if (!name) return;
+    auto label = CFStringCreateWithFormat(nullptr, nullptr, CFSTR("%@（可调音量）"), name);
+    CFRelease(name);
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(gStateMutex);
+        changed = !StringValuesEqual(gDisplayName, label);
+        if (changed) {
+            if (gDisplayName) CFRelease(gDisplayName);
+            gDisplayName = CFStringCreateCopy(nullptr, label);
+        }
+    }
+    CFRelease(label);
+    if (changed) Notify(kObjectIDDevice, kAudioObjectPropertyName);
+}
+
 void EvaluateTargetAvailability() {
     CFStringRef targetUID = nullptr;
     {
@@ -988,6 +1104,24 @@ void EvaluateTargetAvailability() {
         CFRelease(targetUID);
     }
 
+    auto chosen = FindDisplay(targetDevice);
+    if (chosen != kAudioObjectUnknown && chosen != targetDevice) {
+        auto uid = CopyAudioString(chosen, kAudioDevicePropertyDeviceUID);
+        if (uid) {
+            SetTargetAvailability(false);
+            {
+                std::lock_guard<std::mutex> lock(gStateMutex);
+                if (gTargetUID) CFRelease(gTargetUID);
+                gTargetUID = CFStringCreateCopy(nullptr, uid);
+            }
+            SaveTargetUID(uid);
+            CFRelease(uid);
+            Notify(kObjectIDBox, kPropertyTargetUID);
+        } else {
+            chosen = kAudioObjectUnknown;
+        }
+    }
+    targetDevice = chosen;
     if (targetDevice != gObservedTargetDevice) {
         SetTargetPropertyListeners(gObservedTargetDevice, false);
         gObservedTargetDevice = targetDevice;
@@ -998,6 +1132,17 @@ void EvaluateTargetAvailability() {
                      DeviceIsAlive(targetDevice) &&
                      DeviceOutputChannelCount(targetDevice) > 0 &&
                      IsSupportedTargetSampleRate(DeviceNominalSampleRate(targetDevice));
+    auto gainUID = available ? CopyAudioString(targetDevice, kAudioDevicePropertyDeviceUID) : nullptr;
+    SwitchGainProfile(gainUID);
+    if (gainUID) CFRelease(gainUID);
+    if (available) UpdateDisplayName(targetDevice);
+    if (available && !gDevicePublished.load() &&
+        SystemDevice(kAudioHardwarePropertyDefaultOutputDevice) == targetDevice) {
+        gRestoreDefaultOutput.store(true);
+        if (SystemDevice(kAudioHardwarePropertyDefaultSystemOutputDevice) == targetDevice) {
+            gRestoreDefaultSystemOutput.store(true);
+        }
+    }
     SetTargetAvailability(available);
 }
 
@@ -1304,6 +1449,8 @@ OSStatus Initialize(AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
         TargetAvailabilityListener,
         nullptr
     );
+    auto defaultAddress = MakeAddress(kAudioHardwarePropertyDefaultOutputDevice);
+    AudioObjectAddPropertyListener(kAudioObjectSystemObject, &defaultAddress, TargetAvailabilityListener, nullptr);
     TargetAvailabilityListener(kAudioObjectSystemObject, 1, &devicesAddress, nullptr);
     return noErr;
 }
@@ -1602,6 +1749,13 @@ OSStatus GetPropertyData(AudioServerPlugInDriverRef driver,
     case kAudioObjectPropertyName:
     case kAudioObjectPropertyElementName:
         if (inDataSize < sizeof(CFStringRef)) { return kAudioHardwareBadPropertySizeError; }
+        if (objectID == kObjectIDDevice) {
+            std::lock_guard<std::mutex> lock(gStateMutex);
+            *static_cast<CFStringRef *>(outData) = CFStringCreateCopy(nullptr,
+                gDisplayName ? gDisplayName : CFSTR("Mac Display Volume"));
+            *outDataSize = sizeof(CFStringRef);
+            return noErr;
+        }
         *static_cast<CFStringRef *>(outData) =
             objectID == kObjectIDBox ? CFSTR("Mac Display Volume Box") :
             objectID == kObjectIDStreamOutput ? CFSTR("Mac Display Volume Output Stream") :
