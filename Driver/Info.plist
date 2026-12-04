@@ -16,13 +16,13 @@
   <key>CFBundlePackageType</key>
   <string>BNDL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.1.0</string>
+  <string>0.1.1</string>
   <key>CFBundleSupportedPlatforms</key>
   <array>
     <string>MacOSX</string>
   </array>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>2</string>
   <key>CFPlugInFactories</key>
   <dict>
     <key>8D4899D8-BD44-4D54-A6B0-6F2971B9B934</key>

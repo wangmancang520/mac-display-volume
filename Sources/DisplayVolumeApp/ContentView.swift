@@ -49,14 +49,14 @@ struct ContentView: View {
                     } label: {
                         Label("Apply Driver Config", systemImage: "checkmark.circle")
                     }
-                    .disabled(store.virtualDevice == nil)
+                    .disabled(!store.isDriverInstalled)
 
                     Button {
                         store.resetRelay()
                     } label: {
                         Label("Reset Relay", systemImage: "waveform.path")
                     }
-                    .disabled(store.virtualDevice == nil)
+                    .disabled(!store.isDriverInstalled)
 
                     Divider()
 
@@ -129,6 +129,16 @@ struct ContentView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Picker("Target display audio", selection: selection) {
                     Text("Choose a device").tag("")
+                    if !store.configuration.targetOutputDeviceUID.isEmpty,
+                       store.selectedTargetDevice == nil {
+                        Text(
+                            String(
+                                format: String(localized: "%@ (Disconnected)"),
+                                store.selectedTargetName ?? store.configuration.targetOutputDeviceUID
+                            )
+                        )
+                            .tag(store.configuration.targetOutputDeviceUID)
+                    }
                     ForEach(store.devices) { device in
                         if device.uid != AudioHardware.virtualDeviceUID,
                            AudioHardware.isSupportedTargetSampleRate(device.nominalSampleRate) {
@@ -191,7 +201,12 @@ struct ContentView: View {
         sectionPanel("Driver", systemImage: "waveform.path.ecg") {
             VStack(alignment: .leading, spacing: 12) {
                 infoRow("Virtual device", value: virtualDeviceName, systemImage: "externaldrive.connected.to.line.below")
-                infoRow("Target", value: targetStateText, systemImage: "antenna.radiowaves.left.and.right")
+                infoRow(
+                    "Target",
+                    value: targetStateText,
+                    systemImage: "antenna.radiowaves.left.and.right",
+                    valueColor: hasTargetStartError ? .red : .primary
+                )
 
                 if let errorMessage = store.errorMessage {
                     Divider()
@@ -293,33 +308,61 @@ struct ContentView: View {
         }
     }
 
+    private var hasTargetStartError: Bool {
+        store.isDriverInstalled &&
+            store.driverStatus.targetAvailable &&
+            store.driverStatus.hasTargetStartError
+    }
+
     private var isDriverWorking: Bool {
         store.virtualDevice != nil &&
             store.driverStatus.isRunning &&
             !store.driverStatus.isPriming &&
-            store.driverStatus.targetAlive
+            store.driverStatus.targetAlive &&
+            !store.driverStatus.hasTargetStartError
     }
 
     private var headerMessage: String {
         if isDriverWorking {
             return String(localized: "Driver is working. You can quit the app anytime.")
         }
-        if store.virtualDevice == nil {
+        if !store.isDriverInstalled {
             return String(localized: "Driver is not installed.")
         }
-        if store.driverStatus.isPriming {
+        if !store.configuration.targetOutputDeviceUID.isEmpty && !store.driverStatus.targetAvailable {
+            return String(localized: "The target output is disconnected. The virtual device will return automatically.")
+        }
+        if hasTargetStartError, let code = store.driverStatus.targetStartErrorCodeDescription {
+            return String(
+                format: String(localized: "Target output failed to start (%@). Reconnect the display or restart coreaudiod."),
+                code
+            )
+        }
+        if store.driverStatus.isRunning && store.driverStatus.isPriming {
             return String(localized: "Driver is priming the relay buffer.")
         }
         return String(localized: "Choose a target output and switch to the virtual device.")
     }
 
     private var headerMessageColor: Color {
-        isDriverWorking ? .green : .secondary
+        if isDriverWorking {
+            return .green
+        }
+        if hasTargetStartError {
+            return .red
+        }
+        return .secondary
     }
 
     private var driverStatusText: String {
-        if store.virtualDevice == nil {
+        if !store.isDriverInstalled {
             return String(localized: "Missing")
+        }
+        if !store.driverStatus.targetAvailable {
+            return String(localized: "Disconnected")
+        }
+        if hasTargetStartError {
+            return String(localized: "Target Error")
         }
         if !store.driverStatus.isRunning {
             return String(localized: "Idle")
@@ -331,7 +374,13 @@ struct ContentView: View {
     }
 
     private var statusSymbol: String {
-        if store.virtualDevice == nil {
+        if !store.isDriverInstalled {
+            return "exclamationmark.triangle.fill"
+        }
+        if !store.driverStatus.targetAvailable {
+            return "display.trianglebadge.exclamationmark"
+        }
+        if hasTargetStartError {
             return "exclamationmark.triangle.fill"
         }
         if !store.driverStatus.isRunning {
@@ -344,7 +393,13 @@ struct ContentView: View {
     }
 
     private var statusColor: Color {
-        if store.virtualDevice == nil {
+        if !store.isDriverInstalled {
+            return .red
+        }
+        if !store.driverStatus.targetAvailable {
+            return .orange
+        }
+        if hasTargetStartError {
             return .red
         }
         if !store.driverStatus.isRunning {
@@ -394,7 +449,7 @@ struct ContentView: View {
     }
 
     private var selectedTargetName: String {
-        store.selectedTargetDevice?.name ?? String(localized: "Not selected")
+        store.selectedTargetName ?? String(localized: "Not selected")
     }
 
     private var systemOutputName: String {
@@ -402,10 +457,21 @@ struct ContentView: View {
     }
 
     private var virtualDeviceName: String {
-        store.virtualDevice?.name ?? String(localized: "Not installed")
+        if let virtualDevice = store.virtualDevice {
+            return virtualDevice.name
+        }
+        return store.isDriverInstalled
+            ? String(localized: "Temporarily unavailable")
+            : String(localized: "Not installed")
     }
 
     private var targetStateText: String {
+        if !store.driverStatus.targetAvailable {
+            return String(localized: "Disconnected")
+        }
+        if hasTargetStartError, let code = store.driverStatus.targetStartErrorCodeDescription {
+            return String(format: String(localized: "Start failed (%@)"), code)
+        }
         if !store.driverStatus.isRunning {
             return String(localized: "Idle")
         }
