@@ -4,7 +4,7 @@ import AppKit
 import Foundation
 
 guard CommandLine.arguments.count == 2 else {
-    fputs("usage: generate-app-icon.swift <output.icns>\n", stderr)
+    fputs("usage: generate-app-icon.swift <output.icns|output.png>\n", stderr)
     exit(2)
 }
 
@@ -14,135 +14,67 @@ let iconsetURL = fileManager.temporaryDirectory
     .appendingPathComponent("MacDisplayVolumeIcon-\(UUID().uuidString)")
     .appendingPathExtension("iconset")
 
+// Draw into an explicit pixel buffer so 1x and Retina assets have the requested size.
+func renderPNG(pixels: Int) throws -> Data {
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    guard let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
+                                  bytesPerRow: pixels * 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+        throw NSError(domain: "Icon bitmap", code: 1)
+    }
+    let scale = CGFloat(pixels) / 1024
+    context.scaleBy(x: scale, y: scale)
+    func color(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CGColor {
+        CGColor(srgbRed: r / 255, green: g / 255, blue: b / 255, alpha: 1)
+    }
+    func rounded(_ rect: CGRect, _ radius: CGFloat) -> CGPath {
+        CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    }
+    func fill(_ rect: CGRect, _ radius: CGFloat, _ ink: CGColor) {
+        context.setFillColor(ink)
+        context.addPath(rounded(rect, radius))
+        context.fillPath()
+    }
+
+    let tile = rounded(CGRect(x: 62, y: 62, width: 900, height: 900), 204)
+    context.addPath(tile)
+    context.clip()
+    let gradient = CGGradient(colorsSpace: space,
+                              colors: [color(58, 105, 231), color(31, 64, 172), color(20, 36, 108)] as CFArray,
+                              locations: [0, 0.56, 1])!
+    context.drawLinearGradient(gradient, start: CGPoint(x: 225, y: 930),
+                               end: CGPoint(x: 810, y: 68), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+
+    let ivory = color(241, 247, 255)
+    let glass = color(17, 33, 80)
+    let mint = color(112, 246, 211)
+    // The screen contains one horizontal volume fader. Thicken the bezel at small sizes.
+    fill(CGRect(x: 471, y: 260, width: 82, height: 115), 16, ivory)
+    fill(CGRect(x: 355, y: 237, width: 314, height: 54), 27, ivory)
+    fill(CGRect(x: 169, y: 340, width: 686, height: 440), 76, ivory)
+    let inset: CGFloat = pixels <= 32 ? 52 : 39
+    fill(CGRect(x: 169 + inset, y: 340 + inset, width: 686 - 2 * inset, height: 440 - 2 * inset),
+         40, glass)
+    fill(CGRect(x: 278, y: 533, width: 468, height: 54), 27, color(104, 130, 183))
+    fill(CGRect(x: 278, y: 533, width: 288, height: 54), 27, mint)
+    context.setFillColor(mint)
+    context.fillEllipse(in: CGRect(x: 505, y: 495, width: 130, height: 130))
+
+    guard let image = context.makeImage(),
+          let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+        throw NSError(domain: "Icon PNG", code: 2)
+    }
+    return png
+}
+
+if outputURL.pathExtension.lowercased() == "png" {
+    try renderPNG(pixels: 512).write(to: outputURL)
+    exit(0)
+}
+
 try fileManager.createDirectory(at: iconsetURL, withIntermediateDirectories: true)
 defer {
     try? fileManager.removeItem(at: iconsetURL)
-}
-
-func drawIcon(size: CGFloat) -> NSImage {
-    let image = NSImage(size: NSSize(width: size, height: size))
-    image.lockFocus()
-    defer { image.unlockFocus() }
-
-    NSColor.clear.setFill()
-    NSRect(x: 0, y: 0, width: size, height: size).fill()
-
-    let scale = size / 1024.0
-    func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> NSRect {
-        NSRect(x: x * scale, y: y * scale, width: w * scale, height: h * scale)
-    }
-    func color(_ red: CGFloat, _ green: CGFloat, _ blue: CGFloat) -> NSColor {
-        NSColor(red: red / 255.0, green: green / 255.0, blue: blue / 255.0, alpha: 1.0)
-    }
-
-    let shadow = NSShadow()
-    shadow.shadowColor = NSColor.black.withAlphaComponent(0.22)
-    shadow.shadowOffset = NSSize(width: 0, height: -20 * scale)
-    shadow.shadowBlurRadius = 34 * scale
-
-    NSGraphicsContext.saveGraphicsState()
-    shadow.set()
-    let background = NSBezierPath(roundedRect: rect(76, 76, 872, 872), xRadius: 210 * scale, yRadius: 210 * scale)
-    color(61, 137, 255).setFill()
-    background.fill()
-    NSGraphicsContext.restoreGraphicsState()
-
-    let topGlow = NSBezierPath(ovalIn: rect(168, 606, 688, 250))
-    color(111, 205, 255).withAlphaComponent(0.50).setFill()
-    topGlow.fill()
-
-    let monitorShadow = NSShadow()
-    monitorShadow.shadowColor = NSColor.black.withAlphaComponent(0.20)
-    monitorShadow.shadowOffset = NSSize(width: 0, height: -12 * scale)
-    monitorShadow.shadowBlurRadius = 24 * scale
-
-    NSGraphicsContext.saveGraphicsState()
-    monitorShadow.set()
-    let monitor = NSBezierPath(roundedRect: rect(206, 308, 612, 390), xRadius: 54 * scale, yRadius: 54 * scale)
-    color(28, 42, 72).setFill()
-    monitor.fill()
-    NSGraphicsContext.restoreGraphicsState()
-
-    let screen = NSBezierPath(roundedRect: rect(252, 360, 520, 286), xRadius: 34 * scale, yRadius: 34 * scale)
-    color(237, 249, 255).setFill()
-    screen.fill()
-
-    let screenGlow = NSBezierPath(roundedRect: rect(278, 536, 468, 74), xRadius: 30 * scale, yRadius: 30 * scale)
-    color(183, 238, 255).setFill()
-    screenGlow.fill()
-
-    color(28, 42, 72).setFill()
-    NSBezierPath(roundedRect: rect(462, 270, 100, 58), xRadius: 22 * scale, yRadius: 22 * scale).fill()
-    NSBezierPath(roundedRect: rect(360, 228, 304, 58), xRadius: 28 * scale, yRadius: 28 * scale).fill()
-
-    let speaker = NSBezierPath()
-    speaker.move(to: NSPoint(x: 364 * scale, y: 454 * scale))
-    speaker.line(to: NSPoint(x: 432 * scale, y: 454 * scale))
-    speaker.line(to: NSPoint(x: 528 * scale, y: 530 * scale))
-    speaker.line(to: NSPoint(x: 528 * scale, y: 374 * scale))
-    speaker.line(to: NSPoint(x: 432 * scale, y: 454 * scale))
-    speaker.line(to: NSPoint(x: 364 * scale, y: 454 * scale))
-    speaker.close()
-    color(255, 195, 66).setFill()
-    speaker.fill()
-
-    color(246, 136, 47).setStroke()
-    let arcLineWidth = 28 * scale
-    for (index, radius) in [94.0, 150.0].enumerated() {
-        let arc = NSBezierPath()
-        arc.lineWidth = arcLineWidth - CGFloat(index) * 4 * scale
-        arc.lineCapStyle = .round
-        arc.appendArc(
-            withCenter: NSPoint(x: 548 * scale, y: 454 * scale),
-            radius: CGFloat(radius) * scale,
-            startAngle: -42,
-            endAngle: 42,
-            clockwise: false
-        )
-        arc.stroke()
-    }
-
-    let faceLine = NSBezierPath()
-    faceLine.lineWidth = 11 * scale
-    faceLine.lineCapStyle = .round
-    color(28, 42, 72).setStroke()
-    faceLine.move(to: NSPoint(x: 380 * scale, y: 560 * scale))
-    faceLine.line(to: NSPoint(x: 380 * scale, y: 560 * scale))
-    faceLine.move(to: NSPoint(x: 466 * scale, y: 560 * scale))
-    faceLine.line(to: NSPoint(x: 466 * scale, y: 560 * scale))
-    faceLine.stroke()
-
-    let smile = NSBezierPath()
-    smile.lineWidth = 12 * scale
-    smile.lineCapStyle = .round
-    smile.move(to: NSPoint(x: 366 * scale, y: 504 * scale))
-    smile.curve(
-        to: NSPoint(x: 480 * scale, y: 504 * scale),
-        controlPoint1: NSPoint(x: 394 * scale, y: 476 * scale),
-        controlPoint2: NSPoint(x: 452 * scale, y: 476 * scale)
-    )
-    smile.stroke()
-
-    let knob = NSBezierPath(ovalIn: rect(650, 248, 144, 144))
-    color(255, 222, 91).setFill()
-    knob.fill()
-    color(28, 42, 72).withAlphaComponent(0.12).setStroke()
-    knob.lineWidth = 8 * scale
-    knob.stroke()
-
-    return image
-}
-
-func writePNG(size: Int, name: String) throws {
-    let image = drawIcon(size: CGFloat(size))
-    guard
-        let tiff = image.tiffRepresentation,
-        let bitmap = NSBitmapImageRep(data: tiff),
-        let png = bitmap.representation(using: .png, properties: [:])
-    else {
-        throw NSError(domain: "Icon", code: 1)
-    }
-    try png.write(to: iconsetURL.appendingPathComponent(name))
 }
 
 let icons: [(Int, String)] = [
@@ -159,7 +91,7 @@ let icons: [(Int, String)] = [
 ]
 
 for icon in icons {
-    try writePNG(size: icon.0, name: icon.1)
+    try renderPNG(pixels: icon.0).write(to: iconsetURL.appendingPathComponent(icon.1))
 }
 
 try? fileManager.removeItem(at: outputURL)
